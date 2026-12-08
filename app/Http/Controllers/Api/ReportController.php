@@ -6,6 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\ReportFilterRequest;
 use App\Http\Resources\GrowerReportResource;
 use App\Http\Resources\LayerReportResource;
+use App\Models\Coop;
+use App\Models\Farm;
+use App\Models\Flock;
 use App\Services\Reports\FlockReportService;
 use App\Services\Reports\ReportExportService;
 use Illuminate\Http\JsonResponse;
@@ -27,7 +30,6 @@ class ReportController extends Controller
             'filters' => $filters,
             'columns' => array_keys($this->growerColumns()),
             'data' => GrowerReportResource::collection($rows)->resolve(),
-            // 'unavailable_fields' => $this->reports->unavailableFields('grower'),
         ]);
     }
 
@@ -40,7 +42,6 @@ class ReportController extends Controller
             'filters' => $filters,
             'columns' => array_keys($this->layerColumns()),
             'data' => LayerReportResource::collection($rows)->resolve(),
-            // 'unavailable_fields' => $this->reports->unavailableFields('layer'),
         ]);
     }
 
@@ -49,7 +50,14 @@ class ReportController extends Controller
         $filters = $request->filters();
         $rows = $this->reports->grower($filters);
 
-        return $this->download($rows, $this->growerColumns(), 'grower-report', $request->exportFormat());
+        return $this->download(
+            $rows,
+            $this->growerColumns(),
+            'grower-report',
+            'Laporan Produksi Fase Grower',
+            $request->exportFormat(),
+            $this->exportMeta($filters)
+        );
     }
 
     public function exportLayer(ReportFilterRequest $request): BinaryFileResponse
@@ -57,20 +65,33 @@ class ReportController extends Controller
         $filters = $request->filters();
         $rows = $this->reports->layer($filters);
 
-        return $this->download($rows, $this->layerColumns(), 'layer-report', $request->exportFormat());
+        return $this->download(
+            $rows,
+            $this->layerColumns(),
+            'layer-report',
+            'Laporan Produksi Fase Layer',
+            $request->exportFormat(),
+            $this->exportMeta($filters)
+        );
     }
 
-    private function download(array $rows, array $columns, string $fileName, string $format): BinaryFileResponse
-    {
+    private function download(
+        array $rows,
+        array $columns,
+        string $fileName,
+        string $title,
+        string $format,
+        array $meta = []
+    ): BinaryFileResponse {
         if ($format === 'pdf') {
-            $path = $this->exports->pdf($rows, $columns, str($fileName)->headline()->toString());
+            $path = $this->exports->pdf($rows, $columns, $title, $meta);
 
             return response()
                 ->download($path, $fileName . '.pdf', ['Content-Type' => 'application/pdf'])
                 ->deleteFileAfterSend();
         }
 
-        $path = $this->exports->xlsx($rows, $columns, $fileName);
+        $path = $this->exports->xlsx($rows, $columns, $fileName, $title, $meta);
 
         return response()
             ->download($path, $fileName . '.xlsx', [
@@ -79,58 +100,72 @@ class ReportController extends Controller
             ->deleteFileAfterSend();
     }
 
+    private function exportMeta(array $filters): array
+    {
+        return [
+            'farm' => Farm::query()->whereKey($filters['farm_id'])->value('name') ?? '-',
+            'flock' => !empty($filters['flock_id'])
+                ? (Flock::query()->whereKey($filters['flock_id'])->value('name') ?? '-')
+                : 'Semua Flock',
+            'coop' => !empty($filters['coop_id'])
+                ? (Coop::query()->whereKey($filters['coop_id'])->value('name') ?? '-')
+                : 'Semua Kandang',
+            'period' => ($filters['start_date'] ?? '-') . ' s/d ' . ($filters['end_date'] ?? '-'),
+        ];
+    }
+
     private function growerColumns(): array
     {
         return [
-            'date' => 'date',
-            'age_week' => 'age_week',
-            'population' => 'population',
-            'mortality' => 'mortality',
-            'culling' => 'culling',
-            'mortality_percent' => 'mortality_percent',
-            'feed_total_kg' => 'feed_total_kg',
-            'feed_gram_per_bird' => 'feed_gram_per_bird',
-            'water_total_l' => 'water_total_l',
-            'water_ml_per_bird' => 'water_ml_per_bird',
-            'actual_body_weight_g' => 'actual_body_weight_g',
-            'temperature_c' => 'temperature_c',
-            'actual_uniformity_percent' => 'actual_uniformity_percent',
-            'feed_name' => 'feed_name',
-            'medicine_vitamin' => 'medicine_vitamin',
-            'vaccine' => 'vaccine',
-            'notes' => 'notes',
+            'date' => 'Tanggal',
+            'age_week' => 'Umur (Mgg)',
+            'population' => 'Populasi',
+            'mortality' => 'Mati',
+            'culling' => 'Afkir',
+            'mortality_percent' => 'Mortalitas (%)',
+            'feed_total_kg' => 'Pakan (kg)',
+            'feed_gram_per_bird' => 'Pakan/Ekor (g)',
+            'water_total_l' => 'Air (L)',
+            'water_ml_per_bird' => 'Air/Ekor (ml)',
+            'actual_body_weight_g' => 'Bobot (g)',
+            'temperature_c' => 'Suhu (°C)',
+            'actual_uniformity_percent' => 'Uniformity (%)',
+            'feed_name' => 'Nama Pakan',
+            'medicine_vitamin' => 'Obat / Vitamin',
+            'vaccine' => 'Vaksin',
+            'notes' => 'Perlakuan / Catatan',
         ];
     }
 
     private function layerColumns(): array
     {
         return [
-            'date' => 'date',
-            'age_week' => 'age_week',
-            'age_day' => 'age_day',
-            'population' => 'population',
-            'mortality' => 'mortality',
-            'current_population' => 'current_population',
-            'feed_total_kg' => 'feed_total_kg',
-            'feed_gram_per_bird' => 'feed_gram_per_bird',
-            'water_total_l' => 'water_total_l',
-            'water_ml_per_bird' => 'water_ml_per_bird',
-            'normal_egg_count' => 'normal_egg_count',
-            'normal_egg_weight_kg' => 'normal_egg_weight_kg',
-            'sorted_egg_count' => 'sorted_egg_count',
-            'sorted_egg_weight_kg' => 'sorted_egg_weight_kg',
-            'broken_egg_count' => 'broken_egg_count',
-            'broken_egg_weight_kg' => 'broken_egg_weight_kg',
-            'spoiled_egg_count' => 'spoiled_egg_count',
-            'spoiled_egg_weight_kg' => 'spoiled_egg_weight_kg',
-            'avg_egg_weight_g' => 'avg_egg_weight_g',
-            'egg_weight_per_1000_birds' => 'egg_weight_per_1000_birds',
-            'hen_day_production' => 'hen_day_production',
-            'fcr' => 'fcr',
-            'feed_name' => 'feed_name',
-            'medicine_vitamin' => 'medicine_vitamin',
-            'vaccine' => 'vaccine',
-            'notes' => 'notes',
+            'date' => 'Tanggal',
+            'age_week' => 'Umur (Mgg)',
+            'age_day' => 'Umur (Hr)',
+            'population' => 'Populasi Awal',
+            'mortality' => 'Mati',
+            'current_population' => 'Populasi Akhir',
+            'feed_total_kg' => 'Pakan (kg)',
+            'feed_gram_per_bird' => 'Pakan/Ekor (g)',
+            'water_total_l' => 'Air (L)',
+            'water_ml_per_bird' => 'Air/Ekor (ml)',
+            'normal_egg_count' => 'Telur Normal (btr)',
+            'normal_egg_weight_kg' => 'Berat Normal (kg)',
+            'sorted_egg_count' => 'Telur Sortir (btr)',
+            'sorted_egg_weight_kg' => 'Berat Sortir (kg)',
+            'broken_egg_count' => 'Telur Pecah (btr)',
+            'broken_egg_weight_kg' => 'Berat Pecah (kg)',
+            'spoiled_egg_count' => 'Telur Busuk (btr)',
+            'spoiled_egg_weight_kg' => 'Berat Busuk (kg)',
+            'avg_egg_weight_g' => 'Avg Egg (g)',
+            'egg_weight_per_1000_birds' => 'Berat/1000 Ekor',
+            'hen_day_production' => 'HDP (%)',
+            'fcr' => 'FCR',
+            'feed_name' => 'Nama Pakan',
+            'medicine_vitamin' => 'Obat / Vitamin',
+            'vaccine' => 'Vaksin',
+            'notes' => 'Perlakuan / Catatan',
         ];
     }
 }

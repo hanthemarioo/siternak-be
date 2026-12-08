@@ -2,13 +2,19 @@
 
 namespace App\Services\Reports;
 
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Str;
 use ZipArchive;
 
 class ReportExportService
 {
-    public function xlsx(array $rows, array $columns, string $fileName): string
-    {
+    public function xlsx(
+        array $rows,
+        array $columns,
+        string $fileName,
+        string $title = 'Laporan Produksi',
+        array $meta = []
+    ): string {
         abort_if(!class_exists(ZipArchive::class), 500, 'ZipArchive extension is required for XLSX export.');
 
         $path = storage_path('app/' . Str::uuid() . '-' . $fileName . '.xlsx');
@@ -18,46 +24,142 @@ class ReportExportService
         $zip->addFromString('_rels/.rels', $this->rootRels());
         $zip->addFromString('xl/workbook.xml', $this->workbook());
         $zip->addFromString('xl/_rels/workbook.xml.rels', $this->workbookRels());
-        $zip->addFromString('xl/worksheets/sheet1.xml', $this->worksheet($rows, $columns));
+        $zip->addFromString('xl/styles.xml', $this->styles());
+        $zip->addFromString('xl/worksheets/sheet1.xml', $this->worksheet($rows, $columns, $title, $meta));
         $zip->close();
 
         return $path;
     }
 
-    public function pdf(array $rows, array $columns, string $title): string
+    public function pdf(array $rows, array $columns, string $title, array $meta = []): string
     {
         $path = storage_path('app/' . Str::uuid() . '-' . Str::slug($title) . '.pdf');
-        file_put_contents($path, $this->pdfContent($rows, $columns, $title));
+
+        $pdf = Pdf::loadView('reports.production-pdf', [
+            'title' => $title,
+            'columns' => $columns,
+            'rows' => $rows,
+            'meta' => $meta,
+            'isWide' => count($columns) > 18,
+            'printedAt' => now()->format('d M Y H:i'),
+        ])->setPaper('a4', 'landscape');
+
+        $pdf->save($path);
 
         return $path;
     }
 
-    private function worksheet(array $rows, array $columns): string
+    private function worksheet(array $rows, array $columns, string $title, array $meta): string
     {
+        $headers = array_merge(['No'], array_values($columns));
+        $colWidths = $this->calculateColumnWidths($rows, $columns);
+
+        $colsXml = '<cols>';
+        foreach ($colWidths as $idx => $width) {
+            $colNum = $idx + 1;
+            $colsXml .= '<col min="' . $colNum . '" max="' . $colNum . '" width="' . $width . '" customWidth="1"/>';
+        }
+        $colsXml .= '</cols>';
+
+        $metaParts = [];
+        if (!empty($meta['farm'])) {
+            $metaParts[] = 'Farm: ' . $meta['farm'];
+        }
+        if (!empty($meta['flock'])) {
+            $metaParts[] = 'Flock: ' . $meta['flock'];
+        }
+        if (!empty($meta['coop'])) {
+            $metaParts[] = 'Kandang: ' . $meta['coop'];
+        }
+        if (!empty($meta['period'])) {
+            $metaParts[] = 'Periode: ' . $meta['period'];
+        }
+        $metaParts[] = 'Dicetak: ' . now()->format('d M Y H:i');
+
         $sheetRows = [
-            $this->row(1, array_values($columns)),
+            $this->styledTextRow(1, ['SiTernak — ' . $title], 1, 24),
+            $this->styledTextRow(2, [implode('   |   ', $metaParts)], 2, 18),
+            '<row r="3"/>',
+            $this->styledTextRow(4, $headers, 3, 26),
         ];
 
+        $keys = array_keys($columns);
         foreach ($rows as $index => $row) {
-            $sheetRows[] = $this->row($index + 2, array_map(fn ($key) => $row[$key] ?? '', array_keys($columns)));
+            $rowNumber = $index + 5;
+            $isEven = $index % 2 === 1;
+            $cells = $this->numberCell($this->columnName(1) . $rowNumber, $index + 1, $isEven ? 7 : 6);
+
+            foreach ($keys as $colIndex => $key) {
+                $cellRef = $this->columnName($colIndex + 2) . $rowNumber;
+                $val = $row[$key] ?? null;
+
+                if ($val === null || $val === '') {
+                    $cells .= $this->textCell($cellRef, '-', $isEven ? 7 : 6);
+                } elseif (is_int($val) || is_float($val) || (is_numeric($val) && $key !== 'date')) {
+                    $cells .= $this->numberCell($cellRef, $val, $isEven ? 9 : 8);
+                } elseif (in_array($key, ['date', 'age_week', 'age_day'], true)) {
+                    $cells .= $this->textCell($cellRef, $val, $isEven ? 7 : 6);
+                } else {
+                    $cells .= $this->textCell($cellRef, $val, $isEven ? 5 : 4);
+                }
+            }
+
+            $sheetRows[] = '<row r="' . $rowNumber . '" ht="18" customHeight="1">' . $cells . '</row>';
         }
 
         return '<?xml version="1.0" encoding="UTF-8"?>'
             . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            . '<sheetViews><sheetView workbookViewId="0">'
+            . '<pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/>'
+            . '</sheetView></sheetViews>'
+            . $colsXml
             . '<sheetData>' . implode('', $sheetRows) . '</sheetData>'
             . '</worksheet>';
     }
 
-    private function row(int $index, array $values): string
+    private function calculateColumnWidths(array $rows, array $columns): array
+    {
+        $widths = [max(6, strlen((string) count($rows)) + 3)];
+
+        foreach ($columns as $key => $label) {
+            $maxLen = mb_strlen((string) $label);
+
+            foreach ($rows as $row) {
+                $val = $row[$key] ?? '-';
+                $len = mb_strlen((string) ($val === '' ? '-' : $val));
+                if ($len > $maxLen) {
+                    $maxLen = $len;
+                }
+            }
+
+            $widths[] = min(40, max(10, $maxLen + 4));
+        }
+
+        return $widths;
+    }
+
+    private function styledTextRow(int $rowIndex, array $values, int $styleIndex, int $height): string
     {
         $cells = '';
 
         foreach ($values as $columnIndex => $value) {
-            $cell = $this->columnName($columnIndex + 1) . $index;
-            $cells .= '<c r="' . $cell . '" t="inlineStr"><is><t>' . $this->xml($value) . '</t></is></c>';
+            $cellRef = $this->columnName($columnIndex + 1) . $rowIndex;
+            $cells .= $this->textCell($cellRef, $value, $styleIndex);
         }
 
-        return '<row r="' . $index . '">' . $cells . '</row>';
+        return '<row r="' . $rowIndex . '" ht="' . $height . '" customHeight="1">' . $cells . '</row>';
+    }
+
+    private function textCell(string $cellRef, mixed $value, int $styleIndex): string
+    {
+        return '<c r="' . $cellRef . '" s="' . $styleIndex . '" t="inlineStr"><is><t>'
+            . $this->xml($value)
+            . '</t></is></c>';
+    }
+
+    private function numberCell(string $cellRef, int|float|string $value, int $styleIndex): string
+    {
+        return '<c r="' . $cellRef . '" s="' . $styleIndex . '"><v>' . $value . '</v></c>';
     }
 
     private function columnName(int $index): string
@@ -73,51 +175,52 @@ class ReportExportService
         return $name;
     }
 
-    private function pdfContent(array $rows, array $columns, string $title): string
+    private function styles(): string
     {
-        $lines = [$title, ''];
-        $lines[] = implode(' | ', array_values($columns));
-
-        foreach ($rows as $row) {
-            $lines[] = implode(' | ', array_map(fn ($key) => (string) ($row[$key] ?? ''), array_keys($columns)));
-        }
-
-        $content = implode("\n", array_map(fn ($line) => substr($line, 0, 180), $lines));
-        $stream = "BT /F1 8 Tf 30 560 Td 10 TL\n";
-
-        foreach (explode("\n", $content) as $line) {
-            $stream .= '(' . $this->pdfText($line) . ") Tj T*\n";
-        }
-
-        $stream .= 'ET';
-        $objects = [
-            '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-            '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
-            '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj',
-            '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
-            '5 0 obj << /Length ' . strlen($stream) . " >> stream\n" . $stream . "\nendstream endobj",
-        ];
-
-        $pdf = "%PDF-1.4\n";
-        $offsets = [0];
-
-        foreach ($objects as $object) {
-            $offsets[] = strlen($pdf);
-            $pdf .= $object . "\n";
-        }
-
-        $xref = strlen($pdf);
-        $pdf .= "xref\n0 " . (count($objects) + 1) . "\n";
-        $pdf .= "0000000000 65535 f \n";
-
-        for ($i = 1; $i <= count($objects); $i++) {
-            $pdf .= sprintf("%010d 00000 n \n", $offsets[$i]);
-        }
-
-        $pdf .= "trailer << /Size " . (count($objects) + 1) . " /Root 1 0 R >>\n";
-        $pdf .= "startxref\n" . $xref . "\n%%EOF";
-
-        return $pdf;
+        return '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            . '<fonts count="4">'
+            . '<font><sz val="10"/><color rgb="FF1F2937"/><name val="Calibri"/></font>'
+            . '<font><b/><sz val="13"/><color rgb="FF152B28"/><name val="Calibri"/></font>'
+            . '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+            . '<font><sz val="9"/><color rgb="FF4B5563"/><name val="Calibri"/></font>'
+            . '</fonts>'
+            . '<fills count="5">'
+            . '<fill><patternFill patternType="none"/></fill>'
+            . '<fill><patternFill patternType="gray125"/></fill>'
+            . '<fill><patternFill patternType="solid"><fgColor rgb="FF152B28"/></patternFill></fill>'
+            . '<fill><patternFill patternType="solid"><fgColor rgb="FFF9FAFB"/></patternFill></fill>'
+            . '<fill><patternFill patternType="solid"><fgColor rgb="FFFFF7ED"/></patternFill></fill>'
+            . '</fills>'
+            . '<borders count="3">'
+            . '<border><left/><right/><top/><bottom/><diagonal/></border>'
+            . '<border>'
+            . '<left style="thin"><color rgb="FFD1D5DB"/></left>'
+            . '<right style="thin"><color rgb="FFD1D5DB"/></right>'
+            . '<top style="thin"><color rgb="FFD1D5DB"/></top>'
+            . '<bottom style="thin"><color rgb="FFD1D5DB"/></bottom>'
+            . '</border>'
+            . '<border>'
+            . '<left style="thin"><color rgb="FF152B28"/></left>'
+            . '<right style="thin"><color rgb="FF152B28"/></right>'
+            . '<top style="thin"><color rgb="FF152B28"/></top>'
+            . '<bottom style="thin"><color rgb="FF152B28"/></bottom>'
+            . '</border>'
+            . '</borders>'
+            . '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            . '<cellXfs count="10">'
+            . '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            . '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="3" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="2" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+            . '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+            . '</cellXfs>'
+            . '</styleSheet>';
     }
 
     private function contentTypes(): string
@@ -128,6 +231,7 @@ class ReportExportService
             . '<Default Extension="xml" ContentType="application/xml"/>'
             . '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
             . '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            . '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
             . '</Types>';
     }
 
@@ -152,16 +256,12 @@ class ReportExportService
         return '<?xml version="1.0" encoding="UTF-8"?>'
             . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            . '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
             . '</Relationships>';
     }
 
     private function xml(mixed $value): string
     {
         return htmlspecialchars((string) $value, ENT_QUOTES | ENT_XML1, 'UTF-8');
-    }
-
-    private function pdfText(string $value): string
-    {
-        return str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $value);
     }
 }
