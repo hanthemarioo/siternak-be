@@ -34,14 +34,11 @@ class FlockReportService
                     'mortality_percent' => $this->percentage($mortality, $population),
                     'feed_total_kg' => round($feedKg, 2),
                     'feed_gram_per_bird' => $this->ratio($feedKg * 1000, $population),
-                    'feed_standard_gram_per_bird' => null,
                     'water_total_l' => round($waterL, 2),
                     'water_ml_per_bird' => $this->ratio($waterL * 1000, $population),
                     'actual_body_weight_g' => round($avgBodyWeightKg * 1000, 2),
-                    'standard_body_weight_g' => null,
                     'temperature_c' => $avgTemperature,
                     'actual_uniformity_percent' => $avgUniformity,
-                    'standard_uniformity_percent' => null,
                     'feed_name' => $this->mergedText($dateRecords, 'feed_name'),
                     'medicine_vitamin' => $this->mergedText($dateRecords, 'medicine_vitamin'),
                     'vaccine' => $this->mergedText($dateRecords, 'vaccine'),
@@ -112,14 +109,7 @@ class FlockReportService
 
     public function unavailableFields(string $type): array
     {
-        return match ($type) {
-            'grower' => [
-                'feed_standard_gram_per_bird' => 'Tidak ada kolom standar konsumsi pakan pada migration/database.',
-                'standard_body_weight_g' => 'Tidak ada kolom standar body weight pada migration/database.',
-                'standard_uniformity_percent' => 'Tidak ada kolom standar uniformity pada migration/database.',
-            ],
-            default => [],
-        };
+        return [];
     }
 
     private function records(array $filters, string $farmType, bool $withEggProduction): Collection
