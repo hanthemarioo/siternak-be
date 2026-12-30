@@ -44,20 +44,22 @@ class GrowerPhaseController extends Controller
         // VALIDASI: pastikan user boleh akses coop tsb
         $this->authorizeCoop($data['coop_id'], $user);
 
+        $recordDate = $data['date'] ?? now()->toDateString();
+
         $exists = DailyFlockRecord::where('coop_id', $data['coop_id'])
-            ->whereDate('date', (now()->toDateString()))
+            ->whereDate('date', $recordDate)
             ->exists();
 
         if ($exists) {
             return response()->json([
-                'message' => 'Data untuk kandang ini hari ini sudah ada'
+                'message' => 'Data untuk kandang ini pada tanggal tersebut sudah ada'
             ], 422);
         }
 
         $record = DailyFlockRecord::create([
             ...$data,
             'created_by' => $user->id,
-            'date' => (now()->toDateString()),
+            'date' => $recordDate,
         ]);
 
         return response()->json([

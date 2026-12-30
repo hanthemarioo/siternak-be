@@ -68,7 +68,7 @@ class StoreGrowerPhaseRequest extends FormRequest
     {
         return [
             'coop_id' => ['required', 'exists:coops,id'],
-            // 'date' => ['required', 'date'],
+            'date' => ['required', 'date', 'before_or_equal:today'],
 
             'feed_kg' => ['required', 'numeric', 'gt:0'],
             'water_l' => ['required', 'numeric', 'gt:0'],
@@ -90,7 +90,7 @@ class StoreGrowerPhaseRequest extends FormRequest
     {
         $validator->after(function ($validator) {
             $coopId = $this->input('coop_id');
-            $record = $this->route('grower_phase');
+            $record = $this->route('growerPhase') ?? $this->route('grower_phase');
 
             $date = $this->input('date')
                 ?? $record?->date
